@@ -21,28 +21,51 @@
 # only cover the parcellated cortex.                                    #
 #                                                                       #
 # Lesion location: derived from Schaefer2018-400_lesion_loads.tsv's     #
-# non-zero per-ROI overlap entries, collapsed to the atlas's own coarse #
-# "region" (lobe) grouping (Schaefer2018-400_areas.txt's region column  #
-# -- the same coarse grouping already used elsewhere in this project    #
-# for figure legends/node colouring) crossed with hemisphere, e.g.      #
-# "Right Frontal", "Left Occipital". Occipital is relabelled "Visual    #
-# cortex" in the output as a standard, uncontroversial synonym. NOTE:   #
-# no separate "Motor cortex" category is produced -- the atlas's own    #
-# coarse region grouping doesn't distinguish motor/premotor cortex from #
-# the rest of the frontal lobe, and ROI naming isn't consistent enough  #
-# (some precentral ROIs fall under the SomMot network, others under     #
-# DorsAttn) to split it out reliably; "Frontal" here includes motor     #
-# cortex undifferentiated from the rest of the frontal lobe.            #
+# non-zero per-ROI overlap entries, collapsed to just THREE lobes x two  #
+# hemispheres (6 labels total) crossed with hemisphere, e.g.            #
+# "Right Frontal", "Left Parietal". The atlas's own "region" column      #
+# (Schaefer2018-400_areas.txt) has 7 categories, folded down to 3 via    #
+# REGION_LABEL:                                                         #
+#   Frontal       <- Frontal, Orbitofrontal, Insula                     #
+#   Temporal      <- Temporal                                           #
+#   Parietal      <- Parietal, Occipital, Cingulate                     #
+# Orbitofrontal -> Frontal is anatomically direct (same lobe). Occipital #
+# -> Parietal is per explicit instruction. Insula -> Frontal and         #
+# Cingulate -> Parietal are judgement calls, not purely anatomical:      #
+# this atlas's Cingulate ROIs are all posterior/retrosplenial (PCC, RSC, #
+# Cingm, Cingp -- no anterior cingulate present), which sit closest to   #
+# medial parietal/precuneus, hence -> Parietal. Insula has no            #
+# anterior/posterior split available either; folded -> Frontal based on #
+# this project's own functional-network groupings, where insula ROIs    #
+# (SalVenAttn/ContC networks) consistently co-occur with right-frontal   #
+# PFC ROIs in fitted SBM blocks (e.g. the Hayling_inv right-frontal       #
+# block) rather than with temporal ROIs. Revisit if a future lesion      #
+# falls mostly in insula/cingulate alone and the 3-lobe call matters.    #
+# NOTE: no separate "Motor cortex" category is produced -- the atlas's  #
+# own coarse region grouping doesn't distinguish motor/premotor cortex   #
+# from the rest of the frontal lobe, and ROI naming isn't consistent     #
+# enough (some precentral ROIs fall under the SomMot network, others     #
+# under DorsAttn) to split it out reliably; "Frontal" here includes      #
+# motor cortex undifferentiated from the rest of the frontal lobe.      #
 #                                                                       #
 # Two location columns per patient:                                     #
 #   lesion_location         -- every "Hemisphere Region" group with any #
 #                               non-zero overlap, comma-separated,       #
 #                               ordered by total overlap extent          #
-#                               (descending).                            #
-#   primary_lesion_location -- just the single highest-extent group.     #
-# "Extent" per group = sum of per-ROI overlap percentages across all     #
-# ROIs in that (hemisphere, region) group -- a rough weighting by how    #
-# much and how many ROIs in that group are affected, not a true volume.  #
+#                               (descending). "Extent" per group = sum   #
+#                               of per-ROI overlap percentages across    #
+#                               all ROIs in that group -- a rough        #
+#                               weighting, not a true volume.            #
+#   primary_lesion_location -- NOT a majority vote. Frontal if any       #
+#                               SINGLE ROI collapsing to Frontal has     #
+#                               >10% of its own volume overlapped;       #
+#                               else Parietal under the same single-ROI  #
+#                               rule; else Temporal (the default --      #
+#                               "purely temporal" lesions that never     #
+#                               cross the 10% threshold in any one       #
+#                               frontal/parietal ROI). Frontal checked   #
+#                               before Parietal. See PRIMARY_THRESHOLD   #
+#                               below.                                  #
 #                                                                       #
 # usage: simple_stats_summary.py --data_path /data/patrik/RT/RTM        #
 #                                                                       #
@@ -113,7 +136,12 @@ participants_path  = args.participants or os.path.join(args.data_path, 'particip
 out_path            = args.out_path or os.path.join(args.data_path, 'simple_stats_summary.tsv')
 
 BEHAVIOUR_COLS = ['Foreperiod_Long_tau', 'GoNoGo_tau']
-REGION_LABEL   = {'Occipital': 'Visual cortex'}   # everything else uses the atlas's own region name as-is
+REGION_LABEL   = {                                 # fold the atlas's 7 regions down to 3 lobes (see header)
+    'Orbitofrontal': 'Frontal',
+    'Insula':        'Frontal',
+    'Occipital':     'Parietal',
+    'Cingulate':     'Parietal',
+}
 
 log_msg(f"| START | Building simple_stats_summary.tsv")
 log_msg(f"| UPDATE | Lesion masks: {lesion_dir}")
@@ -185,11 +213,14 @@ log_msg(f"| UPDATE | Computed lesion volume for {len(volume_by_subject)} subject
 #   (from lesion_loads.tsv)     #
 #################################
 
+PRIMARY_THRESHOLD = 10.0   # percent of a single ROI's volume overlapped
+
 location_by_subject = {}   # subject -> (lesion_location str, primary_lesion_location str)
 for row in ll_rows:
     subject = row[0]
     vals    = np.array([float(v) for v in row[1:]], dtype=np.float64)
 
+    # ---- lesion_location: full ranked list, unchanged (extent-sum per group) ---- #
     extent_by_group = {}
     for (hemi, region), v in zip(roi_hemi_region, vals):
         if region is None or v <= 0:
@@ -202,8 +233,39 @@ for row in ll_rows:
         continue
 
     ranked = sorted(extent_by_group.items(), key=lambda kv: -kv[1])
-    lesion_location         = ', '.join(label for label, _ in ranked)
-    primary_lesion_location = ranked[0][0]
+    lesion_location = ', '.join(label for label, _ in ranked)
+
+    # ---- primary_lesion_location: single-ROI threshold rule, not majority vote ---- #
+    # Frontal if ANY single ROI collapsing to Frontal has > PRIMARY_THRESHOLD% of its
+    # own volume overlapped; else Parietal under the same single-ROI rule; else
+    # Temporal (the default/remainder -- "purely temporal" lesions never reaching
+    # the frontal/parietal threshold in any one ROI). Frontal is checked before
+    # Parietal, so a lesion qualifying for both takes the Frontal label. Hemisphere
+    # for Frontal/Parietal is the side of the single qualifying ROI with the highest
+    # overlap (its own hemisphere, by construction); for the Temporal default,
+    # hemisphere falls back to whichever side has the greater total overlap extent
+    # across ALL ROIs, since no single qualifying ROI exists to read it from.
+    best = {'Frontal': (None, -1.0), 'Parietal': (None, -1.0)}
+    for (hemi, region), v in zip(roi_hemi_region, vals):
+        if region is None or v <= PRIMARY_THRESHOLD:
+            continue
+        lobe = REGION_LABEL.get(region, region)
+        if lobe in best and v > best[lobe][1]:
+            best[lobe] = (hemi, v)
+
+    if best['Frontal'][0] is not None:
+        primary_lesion_location = f"{best['Frontal'][0]} Frontal"
+    elif best['Parietal'][0] is not None:
+        primary_lesion_location = f"{best['Parietal'][0]} Parietal"
+    else:
+        extent_by_hemi = {}
+        for (hemi, region), v in zip(roi_hemi_region, vals):
+            if region is None or v <= 0:
+                continue
+            extent_by_hemi[hemi] = extent_by_hemi.get(hemi, 0.0) + v
+        dominant_hemi = max(extent_by_hemi, key=extent_by_hemi.get)
+        primary_lesion_location = f'{dominant_hemi} Temporal'
+
     location_by_subject[subject] = (lesion_location, primary_lesion_location)
 
 n_no_location = sum(1 for v in location_by_subject.values() if v[0] == '')

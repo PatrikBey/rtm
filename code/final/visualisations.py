@@ -32,7 +32,7 @@
 #      prepare environment      #
 #################################
 
-import numpy as np, nilearn.plotting, matplotlib.pyplot as plt
+import numpy as np, nilearn.plotting, matplotlib.pyplot as plt, nibabel
 from matplotlib.colors import LinearSegmentedColormap
 
 
@@ -48,10 +48,78 @@ mig_colour = '#ba82ff'
 pale2blue = ['#eedeff','#ddbdff','#ba82ff','#30d6ff']
 pale2bluecmap = LinearSegmentedColormap.from_list('pale2blue', pale2blue)
 
-
+purp2blue = [dark_colour, '#30d6ff']
+purp2bluecmap = LinearSegmentedColormap.from_list('purp2blue', purp2blue)
 
 part = np.genfromtxt('/data/patrik/RT/RTM/participants.tsv', dtype=str, delimiter='\t')
 features = part[0,:].astype(str).tolist()
+
+MNI = nibabel.load('/data/patrik/RT/RTM/mni152.nii.gz')
+
+#######################################################################
+#               1. Lesion distribution mask
+#######################################################################
+
+
+
+AGGREGATE = nibabel.load('/data/patrik/RT/RTM/LesionAggregate_foreperiod_gonogo.nii.gz')
+
+
+# AGGREGATE = nibabel.load('/data/patrik/hypolesion/rerun/final_test/lesion_aggregate.nii')
+# MNI = nibabel.load('/data/patrik/hypolesion/rerun/final_test/mni_masked.nii.gz')
+
+
+# nilearn.plotting.plot_stat_map    (AGGREGATE, title='Lesion Distribution Mask', display_mode='ortho', cut_coords=(0, 0, 0), alpha = .75)
+
+
+# --- 8 axial slices: filled contours of AGGREGATE on the MNI template ---
+agg_data = AGGREGATE.get_fdata()
+agg_aff = AGGREGATE.affine
+n_slices = 10
+# voxel index -> world (mm) coordinates along each axis (axis-aligned MNI affine)
+x_mm = agg_aff[0, 0] * np.arange(agg_data.shape[0]) + agg_aff[0, 3]
+y_mm = agg_aff[1, 1] * np.arange(agg_data.shape[1]) + agg_aff[1, 3]
+z_mm = agg_aff[2, 2] * np.arange(agg_data.shape[2]) + agg_aff[2, 3]
+
+# 6 evenly spaced slices across the extent of the lesion coverage
+z_occupied = np.where(agg_data.sum(axis=(0, 1)) > 0)[0]
+z_slices = np.linspace(z_occupied.min(), z_occupied.max(), n_slices + 2).round().astype(int)[1:-1]
+
+# shared contour levels across all slices (zeros stay transparent)
+agg_levels = np.linspace(agg_data[agg_data > 0].min(), agg_data.max(), 10)
+X, Y = np.meshgrid(x_mm, y_mm, indexing='ij')
+
+# MNI template coordinates (may differ in resolution from AGGREGATE)
+mni_data = MNI.get_fdata()
+mni_aff = MNI.affine
+mni_x = mni_aff[0, 0] * np.arange(mni_data.shape[0]) + mni_aff[0, 3]
+mni_y = mni_aff[1, 1] * np.arange(mni_data.shape[1]) + mni_aff[1, 3]
+mni_z = mni_aff[2, 2] * np.arange(mni_data.shape[2]) + mni_aff[2, 3]
+MX, MY = np.meshgrid(mni_x, mni_y, indexing='ij')
+
+fig, axs = plt.subplots(2, n_slices // 2, figsize=(n_slices * 2, 8), facecolor='white')
+for ax, k in zip(axs.ravel(), z_slices):
+    # underlying MNI slice closest to the aggregate slice (in mm); zeros masked -> white background
+    k_mni = np.argmin(np.abs(mni_z - z_mm[k]))
+    mni_slice = np.ma.masked_less_equal(mni_data[:, :, k_mni], 0)
+    ax.set_facecolor('white')
+    ax.pcolormesh(MX, MY, mni_slice, cmap='Greys_r', shading='auto', rasterized=True)
+    slice_vals = np.ma.masked_less_equal(agg_data[:, :, k], 0)
+    cf = ax.contourf(X, Y, slice_vals, levels=agg_levels, cmap='viridis', alpha=.5, zorder=10)
+    ax.set_aspect('equal')
+    ax.axis('off')
+    ax.invert_xaxis()  # radiological convention: R on the left, L on the right
+    ax.set_title(f'z = {z_mm[k]:.0f} mm')
+    ax.text(0, 1.01, 'R', transform=ax.transAxes, ha='left', va='bottom', fontsize=plt.rcParams['axes.titlesize'])
+    ax.text(1, 1.01, 'L', transform=ax.transAxes, ha='right', va='bottom', fontsize=plt.rcParams['axes.titlesize'])
+
+cax = fig.add_axes([0.92, 0.25, 0.012, 0.5])
+fig.colorbar(cf, cax=cax, label='lesion count')
+fig.suptitle('Lesion Distribution – axial slices')
+
+plt.show()
+
+
 
 
 #######################################################################
@@ -89,4 +157,48 @@ plt.ylabel(f'Reaction Time (ms)')
 # plt.ylabel(f'Reaction Time (ms)')
 plt.suptitle(f'Reaction Time vs Lesion Volume')
 plt.title(f'| Foreperiod long r:{np.corrcoef(x_foreperiod, vals_foreperiod)[0,1]:.2f} | Go/No-go r:{np.corrcoef(x_gonogo, vals_gonogo)[0,1]:.2f} |')
+plt.show()
+
+
+#######################################################################
+#               3. Go/No-go RT distribution by group
+#######################################################################
+
+from scipy.stats import gaussian_kde
+
+groups = part[1:, features.index('primary_lesion_location')]
+y_gonogo = part[1:, features.index('gonogo_median_rt')]
+y_foreperiod = part[1:, features.index('foreperiod_median_rt')]
+
+
+# keep rows with both a group label and an RT
+mask = (groups != '') & (y_foreperiod != '')
+groups_valid = groups[mask]
+rt_valid = y_foreperiod[mask].astype(float)
+
+group_names = sorted(np.unique(groups_valid))
+
+x_grid = np.linspace(rt_valid.min(), rt_valid.max(), 500)
+step = .5  # baseline spacing; peaks are height 1, so <1 overlaps, >1 leaves a gap
+
+plt.figure(figsize=(9, 1 + 1.2 * len(group_names) + 2))
+colours = pale2bluecmap.reversed()(np.linspace(0, 0.8, len(group_names)))
+
+for i, (g, c) in enumerate(zip(group_names, colours)):
+    vals = rt_valid[groups_valid == g]
+    dens = gaussian_kde(vals)(x_grid)
+    dens = dens / dens.max()          # peak height = 1
+    baseline = i * step               # shift each group up
+    y = dens + baseline
+    plt.fill_between(x_grid, baseline, y, color=c, alpha=0.3)   # fill from shifted baseline
+    plt.plot(x_grid, y, color=c, linewidth=2.5)
+    plt.plot(x_grid, np.full_like(x_grid, baseline), color=c, linewidth=0.8)
+
+plt.yticks([i * step for i in range(len(group_names))],
+           [f'{g} (n={np.sum(groups_valid == g)})' for g in group_names])
+plt.xlabel('Foreperiod median RT (ms)')
+plt.title('Foreperiod RT distribution by primary lesion location')
+plt.gca().spines[['top', 'right', 'left']].set_visible(False)
+plt.xlim(rt_valid.min(), 0.8) # for foreperiod
+plt.tight_layout()
 plt.show()
