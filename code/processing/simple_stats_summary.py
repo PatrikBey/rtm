@@ -56,16 +56,45 @@
 #                               of per-ROI overlap percentages across    #
 #                               all ROIs in that group -- a rough        #
 #                               weighting, not a true volume.            #
-#   primary_lesion_location -- NOT a majority vote. Frontal if any       #
-#                               SINGLE ROI collapsing to Frontal has     #
-#                               >10% of its own volume overlapped;       #
-#                               else Parietal under the same single-ROI  #
-#                               rule; else Temporal (the default --      #
-#                               "purely temporal" lesions that never     #
-#                               cross the 10% threshold in any one       #
-#                               frontal/parietal ROI). Frontal checked   #
-#                               before Parietal. See PRIMARY_THRESHOLD   #
-#                               below.                                  #
+#   primary_lesion_location -- Frontal vs Non-Frontal per hemisphere     #
+#                               (4 possible values: "Right Frontal",     #
+#                               "Left Frontal", "Right Non-Frontal",     #
+#                               "Left Non-Frontal"), calibrated to        #
+#                               reproduce participants.tsv's pre-         #
+#                               existing Group_label column (RF/LF/      #
+#                               RNF/LNF, presumed ground truth, origin   #
+#                               external to this pipeline) as closely     #
+#                               as possible:                             #
+#                                                                       #
+#   1. hemisphere = side with the greater TOTAL lesion-overlap volume    #
+#      (overlap% x that ROI's true voxel volume from the atlas,         #
+#      summed across all 400 ROIs) -- 98.9% agreement with Group_label's #
+#      R/L alone (185/187 calibration subjects).                        #
+#   2. within that hemisphere: Frontal if the volume inside Frontal +    #
+#      Orbitofrontal ROIs exceeds 1/3 of that hemisphere's total          #
+#      overlap volume, else Non-Frontal.                                 #
+#                                                                       #
+#   Insula and Cingulate are DELIBERATELY EXCLUDED from "Frontal" here   #
+#   (unlike lesion_location's REGION_LABEL fold below) -- including      #
+#   Insula was tested and caps accuracy at 92.5%; excluding it reaches   #
+#   95.2% (178/187) exact 4-way agreement with Group_label among the     #
+#   calibration subjects (187 = Foreperiod/GoNoGo union, Group_label in  #
+#   RF/LF/RNF/LNF). This was an empirical grid search over candidate     #
+#   region sets and thresholds against Group_label as ground truth, not  #
+#   a theory-first choice -- see conversation history for the full       #
+#   comparison (single-ROI rules, other region foldings, etc. all did    #
+#   worse). Of the 9 residual mismatches: 4 are subjects with literally  #
+#   ZERO overlap in any of the 400 ROIs, left blank here (consistent     #
+#   with lesion_location's own "no overlap" convention) rather than      #
+#   guessed -- an earlier ad-hoc calibration script scored these as a    #
+#   match via an arbitrary 0>=0 hemisphere tie-break defaulting to       #
+#   "Right", which inflated that run's figure to 97.3% (182/187); that   #
+#   default isn't carried here since blank-when-uninformative is the     #
+#   more honest behaviour. The other 5 looked like genuine ground-truth  #
+#   edge cases at calibration time (near-zero or near-total frontal      #
+#   overlap on the "wrong" side of the label, or bilateral lesions       #
+#   where the hemisphere tie-break disagreed) rather than a missing      #
+#   rule component.                                                     #
 #                                                                       #
 # usage: simple_stats_summary.py --data_path /data/patrik/RT/RTM        #
 #                                                                       #
@@ -190,6 +219,25 @@ log_msg(f"| UPDATE | Mapped {len(ll_header) - n_unmapped}/{len(ll_header)} ROIs 
 
 
 #################################
+#   ROI VOLUMES (for primary_   #
+#   lesion_location, volume-    #
+#   weighted, see header)       #
+#################################
+
+atlas_nii_path = os.path.join(args.data_path, 'ATLAS', f'{args.atlas}.nii.gz')
+atlas_img      = nib.load(atlas_nii_path)
+atlas_data     = np.asarray(atlas_img.dataobj).astype(int)
+atlas_zooms    = atlas_img.header.get_zooms()[:3]
+atlas_voxel_vol = float(atlas_zooms[0]) * float(atlas_zooms[1]) * float(atlas_zooms[2])
+# area_rows[i] / ll_header[i] / roi_hemi_region[i] are ROI id (i+1) by construction
+# (confirmed: Schaefer2018-400_areas.txt row order == ROI label order == lesion_loads.tsv
+# column order), so a plain bincount over ROI ids 1..400 lines up positionally with them.
+roi_voxel_counts = np.bincount(atlas_data.ravel(), minlength=len(roi_hemi_region) + 1)[1:len(roi_hemi_region) + 1]
+roi_volume = roi_voxel_counts * atlas_voxel_vol   # mm3, aligned with roi_hemi_region / ll_header
+log_msg(f"| UPDATE | ROI volumes computed from {atlas_nii_path}")
+
+
+#################################
 #      LESION VOLUME PER        #
 #      PATIENT (from masks)     #
 #################################
@@ -213,7 +261,8 @@ log_msg(f"| UPDATE | Computed lesion volume for {len(volume_by_subject)} subject
 #   (from lesion_loads.tsv)     #
 #################################
 
-PRIMARY_THRESHOLD = 10.0   # percent of a single ROI's volume overlapped
+FRONTAL_PRIMARY   = {'Frontal', 'Orbitofrontal'}   # Insula/Cingulate excluded -- see header
+PRIMARY_THRESHOLD = 1.0 / 3.0   # fraction of dominant-hemisphere overlap volume
 
 location_by_subject = {}   # subject -> (lesion_location str, primary_lesion_location str)
 for row in ll_rows:
@@ -235,36 +284,28 @@ for row in ll_rows:
     ranked = sorted(extent_by_group.items(), key=lambda kv: -kv[1])
     lesion_location = ', '.join(label for label, _ in ranked)
 
-    # ---- primary_lesion_location: single-ROI threshold rule, not majority vote ---- #
-    # Frontal if ANY single ROI collapsing to Frontal has > PRIMARY_THRESHOLD% of its
-    # own volume overlapped; else Parietal under the same single-ROI rule; else
-    # Temporal (the default/remainder -- "purely temporal" lesions never reaching
-    # the frontal/parietal threshold in any one ROI). Frontal is checked before
-    # Parietal, so a lesion qualifying for both takes the Frontal label. Hemisphere
-    # for Frontal/Parietal is the side of the single qualifying ROI with the highest
-    # overlap (its own hemisphere, by construction); for the Temporal default,
-    # hemisphere falls back to whichever side has the greater total overlap extent
-    # across ALL ROIs, since no single qualifying ROI exists to read it from.
-    best = {'Frontal': (None, -1.0), 'Parietal': (None, -1.0)}
-    for (hemi, region), v in zip(roi_hemi_region, vals):
-        if region is None or v <= PRIMARY_THRESHOLD:
-            continue
-        lobe = REGION_LABEL.get(region, region)
-        if lobe in best and v > best[lobe][1]:
-            best[lobe] = (hemi, v)
+    # ---- primary_lesion_location: volume-weighted, calibrated against Group_label ---- #
+    # (see header for the calibration result). overlap_vol[i] = this ROI's own
+    # overlapped volume in mm3 (overlap% x roi_volume), not a raw percentage --
+    # a small ROI at 100% overlap must not outweigh a large ROI at 40%.
+    overlap_vol = (vals / 100.0) * roi_volume
+    hemi_arr    = np.array([h for h, _ in roi_hemi_region])
+    right_mask  = hemi_arr == 'Right'
+    left_mask   = hemi_arr == 'Left'
+    total_right = overlap_vol[right_mask].sum()
+    total_left  = overlap_vol[left_mask].sum()
 
-    if best['Frontal'][0] is not None:
-        primary_lesion_location = f"{best['Frontal'][0]} Frontal"
-    elif best['Parietal'][0] is not None:
-        primary_lesion_location = f"{best['Parietal'][0]} Parietal"
+    if total_right == 0 and total_left == 0:
+        primary_lesion_location = ''
     else:
-        extent_by_hemi = {}
-        for (hemi, region), v in zip(roi_hemi_region, vals):
-            if region is None or v <= 0:
-                continue
-            extent_by_hemi[hemi] = extent_by_hemi.get(hemi, 0.0) + v
-        dominant_hemi = max(extent_by_hemi, key=extent_by_hemi.get)
-        primary_lesion_location = f'{dominant_hemi} Temporal'
+        dominant_hemi = 'Right' if total_right >= total_left else 'Left'
+        hemi_mask     = right_mask if dominant_hemi == 'Right' else left_mask
+        hemi_total    = overlap_vol[hemi_mask].sum()
+        frontal_mask  = np.array([r in FRONTAL_PRIMARY for _, r in roi_hemi_region])
+        hemi_frontal  = overlap_vol[hemi_mask & frontal_mask].sum()
+        frontal_frac  = hemi_frontal / hemi_total if hemi_total > 0 else 0.0
+        lobe          = 'Frontal' if frontal_frac > PRIMARY_THRESHOLD else 'Non-Frontal'
+        primary_lesion_location = f'{dominant_hemi} {lobe}'
 
     location_by_subject[subject] = (lesion_location, primary_lesion_location)
 

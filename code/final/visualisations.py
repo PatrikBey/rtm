@@ -68,7 +68,6 @@ AGGREGATE = nibabel.load('/data/patrik/RT/RTM/LesionAggregate_foreperiod_gonogo.
 # AGGREGATE = nibabel.load('/data/patrik/hypolesion/rerun/final_test/lesion_aggregate.nii')
 # MNI = nibabel.load('/data/patrik/hypolesion/rerun/final_test/mni_masked.nii.gz')
 
-
 # nilearn.plotting.plot_stat_map    (AGGREGATE, title='Lesion Distribution Mask', display_mode='ortho', cut_coords=(0, 0, 0), alpha = .75)
 
 
@@ -157,7 +156,8 @@ plt.ylabel(f'Reaction Time (ms)')
 # plt.ylabel(f'Reaction Time (ms)')
 plt.suptitle(f'Reaction Time vs Lesion Volume')
 plt.title(f'| Foreperiod long r:{np.corrcoef(x_foreperiod, vals_foreperiod)[0,1]:.2f} | Go/No-go r:{np.corrcoef(x_gonogo, vals_gonogo)[0,1]:.2f} |')
-plt.show()
+plt.savefig('beh.png')
+plt.close()
 
 
 #######################################################################
@@ -167,38 +167,72 @@ plt.show()
 from scipy.stats import gaussian_kde
 
 groups = part[1:, features.index('primary_lesion_location')]
-y_gonogo = part[1:, features.index('gonogo_median_rt')]
-y_foreperiod = part[1:, features.index('foreperiod_median_rt')]
+y = part[1:, features.index('gonogo_median_rt')]
+y = part[1:, features.index('foreperiod_median_rt')]
+
+y = part[1:, features.index('gonogo_hexg_tau')]
+y = part[1:, features.index('foreperiod_hexg_tau')]
 
 
 # keep rows with both a group label and an RT
-mask = (groups != '') & (y_foreperiod != '')
+mask = (groups != '') & (y != '')
 groups_valid = groups[mask]
-rt_valid = y_foreperiod[mask].astype(float)
+rt_valid = y[mask].astype(float)
 
 group_names = sorted(np.unique(groups_valid))
 
-x_grid = np.linspace(rt_valid.min(), rt_valid.max(), 500)
-step = .5  # baseline spacing; peaks are height 1, so <1 overlaps, >1 leaves a gap
+# x_grid = np.linspace(rt_valid.min(), rt_valid.max(), 500)
+# step = .5  # baseline spacing; peaks are height 1, so <1 overlaps, >1 leaves a gap
 
-plt.figure(figsize=(9, 1 + 1.2 * len(group_names) + 2))
-colours = pale2bluecmap.reversed()(np.linspace(0, 0.8, len(group_names)))
+# plt.figure(figsize=(9, 1 + 1.2 * len(group_names) + 2))
+# colours = pale2bluecmap.reversed()(np.linspace(0, 0.8, len(group_names)))
 
-for i, (g, c) in enumerate(zip(group_names, colours)):
-    vals = rt_valid[groups_valid == g]
-    dens = gaussian_kde(vals)(x_grid)
-    dens = dens / dens.max()          # peak height = 1
-    baseline = i * step               # shift each group up
-    y = dens + baseline
-    plt.fill_between(x_grid, baseline, y, color=c, alpha=0.3)   # fill from shifted baseline
-    plt.plot(x_grid, y, color=c, linewidth=2.5)
-    plt.plot(x_grid, np.full_like(x_grid, baseline), color=c, linewidth=0.8)
+# for i, (g, c) in enumerate(zip(group_names, colours)):
+#     vals = rt_valid[groups_valid == g]
+#     dens = gaussian_kde(vals)(x_grid)
+#     dens = dens / dens.max()          # peak height = 1
+#     baseline = i * step               # shift each group up
+#     y = dens + baseline
+#     plt.fill_between(x_grid, baseline, y, color=c, alpha=0.3)   # fill from shifted baseline
+#     plt.plot(x_grid, y, color=c, linewidth=2.5)
+#     plt.plot(x_grid, np.full_like(x_grid, baseline), color=c, linewidth=0.8)
 
-plt.yticks([i * step for i in range(len(group_names))],
-           [f'{g} (n={np.sum(groups_valid == g)})' for g in group_names])
-plt.xlabel('Foreperiod median RT (ms)')
-plt.title('Foreperiod RT distribution by primary lesion location')
-plt.gca().spines[['top', 'right', 'left']].set_visible(False)
-plt.xlim(rt_valid.min(), 0.8) # for foreperiod
+# plt.yticks([i * step for i in range(len(group_names))],
+#            [f'{g} (n={np.sum(groups_valid == g)})' for g in group_names])
+# plt.xlabel('Foreperiod median RT (ms)')
+# plt.title('Foreperiod RT distribution by primary lesion location')
+# plt.gca().spines[['top', 'right', 'left']].set_visible(False)
+# plt.xlim(rt_valid.min(), 1) # for foreperiod
+# plt.tight_layout()
+# plt.savefig('beh.png')
+# plt.close()
+
+
+# --- same data as boxplots, one coloured box per group ---
+data_by_group = [rt_valid[groups_valid == g] for g in group_names]
+
+plt.figure(figsize=(1 + 1.2 * len(group_names) + 2, 6))
+bp = plt.boxplot(data_by_group, vert=True, patch_artist=True, widths=0.6,
+                 positions=range(len(group_names)))
+
+for i, c in enumerate(colours):
+    bp['boxes'][i].set(facecolor=c, edgecolor=c, alpha=0.6, linewidth=1.5)
+    bp['medians'][i].set(color=c, linewidth=2.5)
+    for part_ in ('whiskers', 'caps'):
+        for line in bp[part_][2 * i:2 * i + 2]:
+            line.set(color=c, linewidth=1.5)
+    bp['fliers'][i].set(marker='o', markerfacecolor=c, markeredgecolor=c, alpha=0.5)
+
+plt.xticks(range(len(group_names)),
+           [f'{g}\n(n={np.sum(groups_valid == g)})' for g in group_names])
+plt.ylabel('Foreperiod median RT (ms)')
+plt.title('gonogo RT distribution by primary lesion location')
+plt.gca().spines[['top', 'right']].set_visible(False)
+plt.ylim(rt_valid.min(), 1) # for foreperiod
 plt.tight_layout()
+plt.savefig('beh_box.png')
+plt.close()
+
+
+
 plt.show()

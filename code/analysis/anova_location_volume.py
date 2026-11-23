@@ -47,6 +47,11 @@
 #   2. log(behaviour) ~ log(lesion_volume_mm3)          -- volume alone   #
 #   3. log(behaviour) ~ C(location) + log(lesion_volume_mm3)  -- both     #
 #      (ANCOVA, additive -- no location x volume interaction term)       #
+#   4. log(behaviour) ~ C(location) * log(lesion_volume_mm3)  -- both     #
+#      plus their interaction. Summarised via Type III ANOVA (not Type   #
+#      II like models 1-3) -- Type II assumes no higher-order terms are  #
+#      present, which this model violates by construction once the       #
+#      interaction is added.                                            #
 #                                                                       #
 # usage: anova_location_volume.py --data_path /data/patrik/RT/RTM       #
 #                                                                       #
@@ -191,14 +196,15 @@ for beh in BEHAVIOURS:
     log_msg(f"| UPDATE | Model 2 (volume alone): n={len(df)} patients")
 
     models = {
-        'location_only':        (f'log_{beh} ~ C({LOC_COL})', df_loc),
-        'volume_only':           (f'log_{beh} ~ log_lesion_volume', df),
-        'location_plus_volume':  (f'log_{beh} ~ C({LOC_COL}) + log_lesion_volume', df_loc),
+        'location_only':        (f'log_{beh} ~ C({LOC_COL})', df_loc, 2),
+        'volume_only':           (f'log_{beh} ~ log_lesion_volume', df, 2),
+        'location_plus_volume':  (f'log_{beh} ~ C({LOC_COL}) + log_lesion_volume', df_loc, 2),
+        'location_x_volume':     (f'log_{beh} ~ C({LOC_COL}) * log_lesion_volume', df_loc, 3),
     }
 
-    for model_name, (formula, data) in models.items():
+    for model_name, (formula, data, anova_typ) in models.items():
         fit = smf.ols(formula, data=data).fit()
-        table = anova_lm(fit, typ=2)
+        table = anova_lm(fit, typ=anova_typ)
         log_msg(f"--- {beh} | {model_name} | formula: {formula} | n={int(fit.nobs)} | "
                 f"R2={fit.rsquared:.4f}, adj.R2={fit.rsquared_adj:.4f} ---")
         for term, row in table.iterrows():
