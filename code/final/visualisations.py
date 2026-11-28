@@ -41,6 +41,7 @@ from matplotlib.colors import LinearSegmentedColormap
 #      prepare global variables      #
 #################################
 
+# UCL200 colours
 bright_colour = '#30d6ff'
 dark_colour = '#361a54'
 mig_colour = '#ba82ff'
@@ -50,6 +51,9 @@ pale2bluecmap = LinearSegmentedColormap.from_list('pale2blue', pale2blue)
 
 purp2blue = [dark_colour, '#30d6ff']
 purp2bluecmap = LinearSegmentedColormap.from_list('purp2blue', purp2blue)
+
+# base colourmaps
+cmap = 'gnuplot2'
 
 part = np.genfromtxt('/data/patrik/RT/RTM/participants.tsv', dtype=str, delimiter='\t')
 features = part[0,:].astype(str).tolist()
@@ -80,14 +84,6 @@ x_mm = agg_aff[0, 0] * np.arange(agg_data.shape[0]) + agg_aff[0, 3]
 y_mm = agg_aff[1, 1] * np.arange(agg_data.shape[1]) + agg_aff[1, 3]
 z_mm = agg_aff[2, 2] * np.arange(agg_data.shape[2]) + agg_aff[2, 3]
 
-# 6 evenly spaced slices across the extent of the lesion coverage
-z_occupied = np.where(agg_data.sum(axis=(0, 1)) > 0)[0]
-z_slices = np.linspace(z_occupied.min(), z_occupied.max(), n_slices + 2).round().astype(int)[1:-1]
-
-# shared contour levels across all slices (zeros stay transparent)
-agg_levels = np.linspace(agg_data[agg_data > 0].min(), agg_data.max(), 10)
-X, Y = np.meshgrid(x_mm, y_mm, indexing='ij')
-
 # MNI template coordinates (may differ in resolution from AGGREGATE)
 mni_data = MNI.get_fdata()
 mni_aff = MNI.affine
@@ -96,15 +92,26 @@ mni_y = mni_aff[1, 1] * np.arange(mni_data.shape[1]) + mni_aff[1, 3]
 mni_z = mni_aff[2, 2] * np.arange(mni_data.shape[2]) + mni_aff[2, 3]
 MX, MY = np.meshgrid(mni_x, mni_y, indexing='ij')
 
+# n_slices evenly spaced slices across the MNI brain mask, with the outermost
+# slices inset by `z_margin` (MNI) slices from the first/last non-zero MNI slice
+z_margin = 25
+mni_occupied = np.where((mni_data > 0).sum(axis=(0, 1)) > 0)[0]
+mni_slices = np.linspace(mni_occupied.min() + z_margin, mni_occupied.max() - z_margin, n_slices).round().astype(int)
+# matching AGGREGATE slice (closest in mm) for each MNI slice
+z_slices = np.array([np.argmin(np.abs(z_mm - mni_z[k_mni])) for k_mni in mni_slices])
+
+# shared contour levels across all slices (zeros stay transparent)
+agg_levels = np.linspace(agg_data[agg_data > 0].min(), agg_data.max(), 10)
+X, Y = np.meshgrid(x_mm, y_mm, indexing='ij')
+
 fig, axs = plt.subplots(2, n_slices // 2, figsize=(n_slices * 2, 8), facecolor='white')
-for ax, k in zip(axs.ravel(), z_slices):
-    # underlying MNI slice closest to the aggregate slice (in mm); zeros masked -> white background
-    k_mni = np.argmin(np.abs(mni_z - z_mm[k]))
+for ax, k_mni, k in zip(axs.ravel(), mni_slices, z_slices):
+    # zeros in the MNI slice masked -> white background
     mni_slice = np.ma.masked_less_equal(mni_data[:, :, k_mni], 0)
     ax.set_facecolor('white')
     ax.pcolormesh(MX, MY, mni_slice, cmap='Greys_r', shading='auto', rasterized=True)
     slice_vals = np.ma.masked_less_equal(agg_data[:, :, k], 0)
-    cf = ax.contourf(X, Y, slice_vals, levels=agg_levels, cmap='viridis', alpha=.5, zorder=10)
+    cf = ax.contourf(X, Y, slice_vals, levels=agg_levels, cmap=cmap, alpha=.5, zorder=10)
     ax.set_aspect('equal')
     ax.axis('off')
     ax.invert_xaxis()  # radiological convention: R on the left, L on the right
@@ -125,39 +132,39 @@ plt.show()
 #               2. reaction-time vs lesion volume
 #######################################################################
 
-x = part[1:,features.index('lesion_volume_mm3')]
-y_gonogo = part[1:,features.index('gonogo_median_rt')]
-y_foreperiod = part[1:,features.index('foreperiod_median_rt')]
+# x = part[1:,features.index('lesion_volume_mm3')]
+# y_gonogo = part[1:,features.index('gonogo_median_rt')]
+# y_foreperiod = part[1:,features.index('foreperiod_median_rt')]
 
-x_gonogo, vals_gonogo, x_foreperiod, vals_foreperiod = [], [], [], []
+# x_gonogo, vals_gonogo, x_foreperiod, vals_foreperiod = [], [], [], []
 
-for i in range(len(x)):
-    if y_gonogo[i] == '' or y_foreperiod[i] == '' or x[i] == '':
-        continue
-    else:
-        tmp_x = float(x[i])
-        tmp_gonogo = float(y_gonogo[i])
-        tmp_foreperiod = float(y_foreperiod[i])
-        plt.scatter(tmp_x, tmp_gonogo, color=bright_colour, label='Go/No-go' if i == 1 else "")
-        plt.scatter(tmp_x, tmp_foreperiod, color=dark_colour, label='Foreperiod long' if i == 1 else "")
-        x_gonogo.append(tmp_x)  
-        vals_gonogo.append(tmp_gonogo)
-        x_foreperiod.append(tmp_x)
-        vals_foreperiod.append(tmp_foreperiod)
+# for i in range(len(x)):
+#     if y_gonogo[i] == '' or y_foreperiod[i] == '' or x[i] == '':
+#         continue
+#     else:
+#         tmp_x = float(x[i])
+#         tmp_gonogo = float(y_gonogo[i])
+#         tmp_foreperiod = float(y_foreperiod[i])
+#         plt.scatter(tmp_x, tmp_gonogo, color=bright_colour, label='Go/No-go' if i == 1 else "")
+#         plt.scatter(tmp_x, tmp_foreperiod, color=dark_colour, label='Foreperiod long' if i == 1 else "")
+#         x_gonogo.append(tmp_x)  
+#         vals_gonogo.append(tmp_gonogo)
+#         x_foreperiod.append(tmp_x)
+#         vals_foreperiod.append(tmp_foreperiod)
 
-for tmp_x, tmp_y, colour in [(x_gonogo, vals_gonogo, bright_colour), (x_foreperiod, vals_foreperiod, dark_colour)]:
-    slope, intercept = np.polyfit(tmp_x, tmp_y, 1)
-    fit_x = np.array([min(tmp_x), max(tmp_x)])
-    plt.plot(fit_x, slope * fit_x + intercept, color=colour, linewidth=2)
+# for tmp_x, tmp_y, colour in [(x_gonogo, vals_gonogo, bright_colour), (x_foreperiod, vals_foreperiod, dark_colour)]:
+#     slope, intercept = np.polyfit(tmp_x, tmp_y, 1)
+#     fit_x = np.array([min(tmp_x), max(tmp_x)])
+#     plt.plot(fit_x, slope * fit_x + intercept, color=colour, linewidth=2)
 
-plt.legend()
-plt.xlabel(f'Lesion Volume (mm³)')
-plt.ylabel(f'Reaction Time (ms)')
+# plt.legend()
+# plt.xlabel(f'Lesion Volume (mm³)')
 # plt.ylabel(f'Reaction Time (ms)')
-plt.suptitle(f'Reaction Time vs Lesion Volume')
-plt.title(f'| Foreperiod long r:{np.corrcoef(x_foreperiod, vals_foreperiod)[0,1]:.2f} | Go/No-go r:{np.corrcoef(x_gonogo, vals_gonogo)[0,1]:.2f} |')
-plt.savefig('beh.png')
-plt.close()
+# # plt.ylabel(f'Reaction Time (ms)')
+# plt.suptitle(f'Reaction Time vs Lesion Volume')
+# plt.title(f'| Foreperiod long r:{np.corrcoef(x_foreperiod, vals_foreperiod)[0,1]:.2f} | Go/No-go r:{np.corrcoef(x_gonogo, vals_gonogo)[0,1]:.2f} |')
+# plt.savefig('beh.png')
+# plt.close()
 
 
 #######################################################################
